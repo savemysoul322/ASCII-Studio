@@ -1,0 +1,41 @@
+{
+  "name": "ascii-studio",
+  "version": "2.4.0",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "win": "electron-builder --win nsis",
+    "mac": "electron-builder --mac dmg",
+    "android": "cap sync android && cap open android",
+    "ios": "cap sync ios && cap open ios"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0",
+    "@capacitor/cli": "^7.0.0"
+  },
+  "dependencies": {
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/ios": "^7.0.0"
+  },
+  "build": {
+    "appId": "com.asciistudio.app",
+    "productName": "ASCII Studio",
+    "files": [
+      "desktop/**/*",
+      "www/index.html",
+      "www/*.png",
+      "www/*.webmanifest",
+      "www/sw.js",
+      "www/gif-codec.js"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.graphics-design"
+    }
+  }
+}

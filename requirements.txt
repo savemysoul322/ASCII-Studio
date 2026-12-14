@@ -1,0 +1,4 @@
+# Direct Python dependency used by Start-Windows.bat, Start-Mac.command
+# and Update-YouTube.bat. Kept in sync for GitHub dependency detection.
+# Launch scripts currently update this package directly; this is not a lockfile.
+yt-dlp[default]
