@@ -1,8 +1,8 @@
-import json, sys, tempfile, threading, unittest
+import io, json, sys, tempfile, threading, unittest
 from pathlib import Path
 from urllib.request import urlopen, Request
 from urllib.error import HTTPError
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from types import SimpleNamespace
 import functools
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -20,10 +20,33 @@ class YouTubeTests(unittest.TestCase):
                 self.assertEqual(server.supported_runtime()[:2],('deno',str(binary)))
     def test_command(self):
         with patch.object(server.importlib.util,'find_spec',return_value=True),patch.object(server,'supported_runtime',return_value=('deno',r'C:\A B\deno.exe','2.3.1')):
-            cmd=server.yt_command('abcdefghijk','test.%(ext)s')
+            cmd=server.yt_options('abcdefghijk','test.%(ext)s')
             self.assertIn(r'deno:C:\A B\deno.exe',cmd)
             self.assertIn('test.%(ext)s',cmd)
             self.assertIn('webm',cmd[cmd.index('-f')+1])
+    def test_invalid_video_ids(self):
+        for value in (None, {}, '-a', 'abcdefghij/', 'abc defghij', 'abcdefghijk\n'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                server.yt_options(value, 'safe.%(ext)s')
+        for url in (None, [], 'https://youtu.be/abc%20defghi', 'https://www.youtube.com.example.org/watch?v=abcdefghijk'):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                server.video_id(url)
+
+    def test_worker_validated_input(self):
+        fake = SimpleNamespace(main=Mock())
+        token='a'*32
+        with patch.dict(sys.modules, {'yt_dlp':fake}), patch.object(server.importlib.util,'find_spec',return_value=True), patch.object(server,'supported_runtime',return_value=('deno','/trusted/deno','2.3.1')):
+            with patch.object(sys,'stdin',io.StringIO(json.dumps({'video_id':'abcdefghijk','token':token}))):
+                self.assertEqual(server.youtube_worker(),0)
+            args=fake.main.call_args.args[0]
+            self.assertEqual(args[-2:],['--','https://www.youtube.com/watch?v=abcdefghijk'])
+            self.assertEqual(args[args.index('-o')+1],token+'.%(ext)s')
+            fake.main.reset_mock()
+            for payload in ({'video_id':'--bad-option','token':token},{'video_id':'abcdefghijk','token':'../escape'},{}):
+                with patch.object(sys,'stdin',io.StringIO(json.dumps(payload))), patch.object(sys,'stderr',io.StringIO()):
+                    self.assertEqual(server.youtube_worker(),1)
+            fake.main.assert_not_called()
+
     def test_api(self):
         with tempfile.TemporaryDirectory() as d:
             httpd=server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(server.Handler,directory=d));t=threading.Thread(target=httpd.serve_forever,daemon=True);t.start()
@@ -34,10 +57,15 @@ class YouTubeTests(unittest.TestCase):
                 return urlopen(Request(base+'/api/youtube',data=json.dumps({'url':'https://youtu.be/abcdefghijk'}).encode(),headers=h),timeout=10)
             try:
                 with urlopen(base+'/api/youtube/status') as r: self.assertEqual(json.load(r)['version'],'2.4')
-                with patch.object(server,'yt_command',side_effect=lambda vid,dest:[str(dest)]):
+                with patch.object(server,'supported_runtime',return_value=('deno','deno','2.3.1')):
                     for ext in ('mp4','webm'):
                         def fake(cmd,**kwargs):
-                            Path(cmd[0].replace('%(ext)s',ext)).write_bytes(b'test-video')
+                            self.assertEqual(cmd,[sys.executable,'-I','-X','utf8',str(server.ROOT/'server.py'),'--youtube-worker'])
+                            self.assertFalse(kwargs['shell'])
+                            payload=json.loads(kwargs['input'])
+                            self.assertEqual(payload['video_id'],'abcdefghijk')
+                            self.assertRegex(payload['token'],r'^[0-9a-f]{32}$')
+                            (kwargs['cwd']/(payload['token']+'.'+ext)).write_bytes(b'test-video')
                             return SimpleNamespace(returncode=0,stdout='',stderr='')
                         with patch.object(server.subprocess,'run',side_effect=fake):
                             with post() as r: url=json.load(r)['url']

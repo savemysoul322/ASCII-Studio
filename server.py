@@ -8,6 +8,8 @@ MAX_BYTES = 200 * 1024 * 1024
 slots = threading.BoundedSemaphore(2)
 
 def video_id(url):
+    if not isinstance(url, str):
+        raise ValueError('Неверная ссылка YouTube')
     u = urlparse(url)
     if u.scheme not in ('http','https') or u.username or u.password:
         raise ValueError('Неверная ссылка YouTube')
@@ -56,7 +58,9 @@ def youtube_status():
             'runtime':f'{runtime[0]} {runtime[2]}' if runtime else None,
             'ready':bool(runtime and pkg('yt-dlp') and pkg('yt-dlp-ejs'))}
 
-def yt_command(vid, dest):
+def yt_options(vid, dest):
+    if not isinstance(vid, str) or not re.fullmatch(r'[A-Za-z0-9_-]{11}', vid):
+        raise ValueError('Неверный ID видео YouTube')
     if importlib.util.find_spec('yt_dlp') is None or importlib.util.find_spec('yt_dlp_ejs') is None:
         raise ValueError('Не установлен yt-dlp или EJS. Закройте сервер, запустите Update-YouTube.bat и снова Start-Windows.bat (на Mac — Start-Mac.command).')
     runtime = supported_runtime()
@@ -68,10 +72,40 @@ def yt_command(vid, dest):
            'bv[ext=webm][height<=720]/b[ext=webm][height<=720]/'
            'bv[ext=mp4][vcodec^=avc1]/b[ext=mp4][vcodec^=avc1]/'
            'bv[ext=webm]/b[ext=webm]/bv[ext=mp4]/b[ext=mp4]')
-    return [sys.executable,'-m','yt_dlp','--ignore-config','--no-playlist','--no-progress',
+    return ['--ignore-config','--no-playlist','--no-progress',
             '--no-js-runtimes','--js-runtimes',f'{runtime[0]}:{runtime[1]}',
             '--socket-timeout','20','--retries','2','--max-filesize','200M',
             '--match-filter','!is_live','-f',fmt,'-o',str(dest),'--','https://www.youtube.com/watch?v='+vid]
+
+def youtube_worker():
+    """Run yt-dlp in an isolated Python process; stdin contains data, not commands."""
+    try:
+        payload = json.loads(sys.stdin.read(4096))
+        vid = payload['video_id']
+        token = payload['token']
+        if not isinstance(token, str) or not re.fullmatch(r'[0-9a-f]{32}', token):
+            raise ValueError('Некорректное имя временного файла')
+        # The worker runs in the server-selected media directory. No path or
+        # option from the HTTP request is interpreted as an OS command.
+        options = yt_options(vid, token + '.%(ext)s')
+        import yt_dlp
+        yt_dlp.main(options)
+        return 0
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
+
+def download_youtube(vid, dest):
+    # Fixed executable and arguments; validated video ID travels via stdin.
+    return subprocess.run(
+        [sys.executable, '-I', '-X', 'utf8', str(ROOT / 'server.py'), '--youtube-worker'],
+        input=json.dumps({'video_id': vid, 'token': dest.name}),
+        cwd=dest.parent, shell=False, timeout=300, capture_output=True,
+        encoding='utf-8', errors='replace',
+        # -I ignores PYTHON* environment variables, so set encoding explicitly.
+        env=os.environ.copy(),
+    )
 
 def explain_error(output):
     lines=output.strip().splitlines(); msg='\n'.join(lines[-8:])[:2000]
@@ -117,7 +151,7 @@ class Handler(SimpleHTTPRequestHandler):
                     try: f.unlink()
                     except OSError: pass
             dest=media/uuid.uuid4().hex
-            result=subprocess.run(yt_command(vid,Path(str(dest)+'.%(ext)s')),timeout=300,capture_output=True,encoding='utf-8',errors='replace')
+            result=download_youtube(vid, dest)
             if result.returncode:
                 raise ValueError(explain_error(result.stderr+'\n'+result.stdout))
             files=[p for p in (dest.with_suffix('.mp4'),dest.with_suffix('.webm')) if p.is_file()]
@@ -134,6 +168,8 @@ class Handler(SimpleHTTPRequestHandler):
             slots.release()
 
 if __name__=='__main__':
+    if sys.argv[1:] == ['--youtube-worker']:
+        sys.exit(youtube_worker())
     parser=argparse.ArgumentParser();parser.add_argument('--lan',action='store_true');parser.add_argument('--port',type=int,default=8765);parser.add_argument('--open',action='store_true');parser.add_argument('--check-youtube',action='store_true');args=parser.parse_args()
     if args.check_youtube:
         status=youtube_status();print(json.dumps(status,ensure_ascii=False,indent=2));sys.exit(0 if status['ready'] else 1)
